@@ -3,7 +3,8 @@
 Mỗi lần chạy:
   đọc CONFIG -> với mỗi đường ống (1 kênh x Dài/Ngắn) đến giờ -> chọn video Cho_dang
   -> khóa dòng (Dang_xu_ly) -> Gemini điền ô trống -> tải Drive -> upload YouTube
-  -> ghi kết quả vào tab kênh + THEO_DOI.
+  -> ghi kết quả vào tab kênh + THEO_DOI
+  -> (MỚI) Gemini viết sẵn Tieu_de_youtube / Mo_ta_youtube / The_tag cho N dòng Cho_dang kế tiếp.
 
 Ghi Sheet GIỐNG HỆT n8n để 3 script Apps Script (phân bổ, Telegram, reset key) chạy tiếp không đổi.
 """
@@ -21,6 +22,10 @@ from .util import file_id, fmt_dt, now_vn, num, quota_day, to_dt, truthy, txt
 VIDEO_COLS = ["Tieu_de_video", "Link_bai_dang_video", "Tieu_de_youtube", "Mo_ta_youtube", "The_tag",
               "Trang_thai_dang", "Link_Youtube_video", "Thoi_gian_dang_video", "Loi", "So_lan_thu", "Lock_time"]
 PRIVACY = ("public", "unlisted", "private")
+
+# Sau mỗi lần đăng thành công, viết sẵn nội dung cho bấy nhiêu dòng Cho_dang kế tiếp.
+# Đặt 0 để tắt tính năng. Có thể ghi đè bằng khóa PREWRITE_SO_DONG trong tab HE_THONG.
+PREWRITE_MAC_DINH = 2
 
 
 class Runner:
@@ -63,6 +68,7 @@ class Runner:
             "quota_video": num(d.get("QUOTA_MOI_VIDEO"), 1600) or 1600,
             "gemini_so_key": int(num(d.get("GEMINI_SO_KEY_THU"), 3)),
             "gemini_max_loi_key": int(num(d.get("GEMINI_MAX_LOI_KEY"), 3)),
+            "prewrite": int(num(d.get("PREWRITE_SO_DONG"), PREWRITE_MAC_DINH)),
         }
         return self.sysc
 
@@ -178,6 +184,11 @@ class Runner:
                 self._note(pid, "HẾT QUOTA", "YouTube từ chối vì hết quota/giới hạn upload, dừng đường ống này",
                            posted, failed)
                 return
+
+        # --- MỚI: đăng xong thì viết sẵn nội dung cho các dòng Cho_dang kế tiếp
+        if posted > 0:
+            self._prewrite(p, prompt, tab, sysc["prewrite"])
+
         self._note(pid, "XONG", f"đăng {posted}, lỗi {failed}", posted, failed)
 
     def _pending(self, rows, now):
@@ -271,14 +282,57 @@ class Runner:
             if prompt is None:
                 raise GeminiError(f"Thiếu prompt: Prompt_name '{txt(p.get('Prompt_name'))}' không có trong tab PROMPT "
                                   "hoặc Active = FALSE")
-            variables = {k: v for k, v in row.items() if not k.startswith("_")}
-            variables.update({"Kenh": txt(p.get("Kenh")), "Loai": txt(p.get("Loai")), "ID": txt(p.get("ID"))})
-            data = self.gen_json(txt(prompt.get("Model")) or "gemini-2.5-flash",
-                                 build_prompt(txt(prompt.get("Noi_dung")), variables))
+            data = self._ask_gemini(p, row, prompt)
             title, desc, tags = title or data["title"], desc or data["description"], tags or data["tags"]
         if not title:
             raise GeminiError("Không có tiêu đề (Gemini không trả title)")
         return meta_mod.finalize(title, desc, tags, is_short=txt(p.get("Loai")).lower() == "ngan")
+
+    def _ask_gemini(self, p, row, prompt):
+        """Gọi Gemini cho 1 dòng video (dùng chung cho lúc đăng và lúc viết sẵn)."""
+        variables = {k: v for k, v in row.items() if not k.startswith("_")}
+        variables.update({"Kenh": txt(p.get("Kenh")), "Loai": txt(p.get("Loai")), "ID": txt(p.get("ID"))})
+        return self.gen_json(txt(prompt.get("Model")) or "gemini-2.5-flash",
+                             build_prompt(txt(prompt.get("Noi_dung")), variables))
+
+    # ------------------------------------------------------------------ MỚI: viết sẵn nội dung
+    def _prewrite(self, p, prompt, tab, so_dong):
+        """Sau khi đăng xong: Gemini viết sẵn C/D/E cho `so_dong` dòng Cho_dang kế tiếp.
+
+        - Chỉ điền ô còn trống, ô bạn đã tự gõ được giữ nguyên.
+        - Lưu bản Gemini thô; đến lượt đăng, _meta sẽ đọc ô và chạy finalize đúng 1 lần.
+        - Lỗi ở đây KHÔNG được làm hỏng video vừa đăng: chỉ cảnh báo rồi bỏ qua.
+        """
+        if prompt is None or self.dry_run or so_dong <= 0:
+            return
+        pid = txt(p.get("ID"))
+        try:
+            _, rows = self.book.read(tab)
+            nxt = [r for r in rows
+                   if txt(r.get("Link_bai_dang_video")) and txt(r.get("Trang_thai_dang")) == "Cho_dang"][:so_dong]
+            for r in nxt:
+                has_t = bool(txt(r.get("Tieu_de_youtube")))
+                has_d = bool(str(r.get("Mo_ta_youtube") or "").strip())
+                has_g = bool(txt(r.get("The_tag")))
+                if has_t and has_d and has_g:
+                    continue                                    # đã đủ nội dung
+                try:
+                    data = self._ask_gemini(p, r, prompt)
+                except GeminiError as e:
+                    print(f"::warning::{pid}: viết sẵn dừng (Gemini lỗi/hết key), lần sau viết tiếp: {e}")
+                    break
+                upd = {}
+                if not has_t:
+                    upd["Tieu_de_youtube"] = data["title"]
+                if not has_d:
+                    upd["Mo_ta_youtube"] = data["description"]
+                if not has_g:
+                    upd["The_tag"] = ", ".join(data["tags"])
+                if upd:
+                    self.book.update(tab, r["_row"], upd)
+                    print(f"   ✍️ đã viết sẵn nội dung: {txt(r.get('Tieu_de_video'))[:50]}")
+        except Exception as e:  # noqa: BLE001
+            print(f"::warning::{pid}: viết sẵn thất bại, bỏ qua: {type(e).__name__}: {e}")
 
     # ------------------------------------------------------------------ ghi nhận lỗi / nhật ký
     def _release(self, tab, link):
