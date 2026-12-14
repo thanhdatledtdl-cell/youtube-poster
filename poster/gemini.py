@@ -1,19 +1,15 @@
 """Gọi Gemini để sinh tiêu đề / mô tả / tag, xoay vòng key trong tab GEMINI_KEYS.
 
-Quy tắc giống n8n (xem HUONG_DAN mục 5):
-- Chỉ dùng key Trang_thai = Active còn lượt (Da_dung_hom_nay < Gioi_han_ngay), chọn key dùng ít nhất.
-- Gọi lỗi thì thử key kế tiếp, tối đa GEMINI_SO_KEY_THU key mỗi lần.
-- Một key lỗi liên tiếp GEMINI_MAX_LOI_KEY lần thì chuyển Error. Lỗi vĩnh viễn (sai key)
-  chuyển Error ngay; script reset bên Apps Script nhận ra các lỗi này và KHÔNG tự bật lại.
+- Ô Model (tab PROMPT) ghi nhiều model cách nhau dấu phẩy, ưu tiên từ trái sang phải:
+  "gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.5-flash"
+- Với mỗi model: thử nhiều key. 429 -> key khác (không phạt key), quá nhiều 429 -> model kế.
+- 503/500/lỗi mạng -> chờ thử lại, hết lượt -> model kế (không phạt key).
+- 404 (model đóng/sai tên) -> bỏ qua model đó (không phạt key).
+- Lỗi thật của key (sai key, bị khóa) -> tính lỗi, vĩnh viễn thì chuyển Error ngay.
 - Da_dung_hom_nay tự về 0 khi Cap_nhat_luc không phải hôm nay (giờ VN).
-
-Bổ sung:
-- Lỗi của MODEL (503/500/502/504, lỗi mạng) -> chờ rồi thử lại, hết lượt thì sang model dự phòng. KHÔNG phạt key.
-- 429 -> sang key kế tiếp, KHÔNG phạt key.
-- 404 (model đã đóng) -> bỏ qua model đó, KHÔNG phạt key.
-- Ô Model có thể ghi nhiều model cách nhau bằng dấu phẩy: "gemini-3.5-flash, gemini-3-flash-preview".
 """
 import json
+import random
 import re
 import time
 from typing import Dict
@@ -32,8 +28,16 @@ JSON_SUFFIX = (
     '{"title": "...", "description": "...", "tags": ["...", "..."]}'
 )
 
-# Thời gian chờ (giây) giữa các lần thử lại khi model quá tải.
+# Thời gian chờ (giây) giữa các lần thử lại khi model quá tải (503...).
 RETRY_WAITS = (5, 15, 30)
+
+MAX_429_MODEL = 8      # mỗi model, gặp 429 ở tối đa bấy nhiêu key thì chuyển model kế
+COOLDOWN_429 = 20      # giây: key dính 429 với model nào thì nghỉ model đó chừng này giây
+WAIT_ALL_429 = 30      # giây: nếu mọi model đều chỉ bị 429, chờ rồi thử lại 1 vòng nữa
+ROUNDS = 2
+
+# (Key_ID, model) -> thời điểm (time.time()) hết nghỉ. Chỉ lưu trong bộ nhớ.
+_COOL: Dict[tuple, float] = {}
 
 
 class GeminiError(Exception):
@@ -55,7 +59,7 @@ class _Transient(Exception):
 
 
 class _QuotaFail(Exception):
-    """429: key này hết lượt với model này."""
+    """429: key này hết lượt/phút với model này."""
 
 
 class _ModelGone(Exception):
@@ -95,13 +99,10 @@ def parse_json_text(text: str) -> dict:
 
 class GeminiPool:
     def __init__(self, book, so_key_thu=3, max_loi_key=3):
+        # so_key_thu: số key LỖI THẬT tối đa được thử cho mỗi model (429 không tính)
         self.book, self.so_key_thu, self.max_loi_key = book, int(so_key_thu), int(max_loi_key)
 
-    def generate_json(self, model: str, prompt: str) -> dict:
-        models = [m.strip() for m in re.split(r"[,;\n]", model or "") if m.strip()]
-        if not models:
-            raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
-
+    def _load_candidates(self):
         _, rows = self.book.read("GEMINI_KEYS")
         today = now_vn().date()
         cands = []
@@ -118,47 +119,93 @@ class GeminiPool:
                 cands.append([used, r, key])
         if not cands:
             raise GeminiError("Không còn key Gemini nào Active và còn lượt trong ngày (xem tab GEMINI_KEYS)")
-        cands.sort(key=lambda c: c[0])
-        cands = cands[: self.so_key_thu]
+        # ít dùng nhất trước; bằng nhau thì ngẫu nhiên để các lần chạy song song không dồn vào 1 key
+        cands.sort(key=lambda c: (c[0], random.random()))
+        return cands
 
+    def generate_json(self, model: str, prompt: str) -> dict:
+        models = [m.strip() for m in re.split(r"[,;\n]", model or "") if m.strip()]
+        if not models:
+            raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
+
+        cands = self._load_candidates()
         last = ""
-        for mdl in models:
-            for c in cands:
-                used, r, key = c
-                kid = txt(r.get("Key_ID"))
-                stamp = fmt_dt(now_vn())
-                try:
-                    data = self._call_retry(mdl, key, prompt)
-                except _Transient as e:
-                    # model quá tải: key vẫn tốt, đừng phạt key -> sang model kế
-                    last = f"{mdl}: {e}"
-                    break
-                except _ModelGone as e:
-                    last = f"{mdl}: {e}"
-                    break
-                except _QuotaFail as e:
-                    last = f"{kid}/{mdl}: {e}"
-                    continue
-                except _KeyFail as e:
-                    n = int(num(r.get("So_loi_lien_tiep"))) + 1
-                    status = "Error" if (e.permanent or n >= self.max_loi_key) else "Active"
+
+        for rnd in range(ROUNDS):
+            had_429 = False
+            had_other = False
+
+            for mdl in models:
+                thu = 0      # số key lỗi thật đã thử với model này
+                n429 = 0     # số key dính 429 với model này
+
+                for c in cands:
+                    if thu >= self.so_key_thu or n429 >= MAX_429_MODEL:
+                        break
+                    used, r, key = c
+                    kid = txt(r.get("Key_ID"))
+
+                    if _COOL.get((kid, mdl), 0) > time.time():
+                        continue                # key này vừa 429 với model này, cho nghỉ
+
+                    stamp = fmt_dt(now_vn())
+                    try:
+                        data = self._call_retry(mdl, key, prompt)
+
+                    except _Transient as e:
+                        # model quá tải: không phải lỗi key -> sang model kế
+                        had_other = True
+                        last = f"{mdl}: {e}"
+                        break
+
+                    except _ModelGone as e:
+                        had_other = True
+                        last = f"{mdl}: {e}"
+                        break
+
+                    except _QuotaFail as e:
+                        had_429 = True
+                        n429 += 1
+                        _COOL[(kid, mdl)] = time.time() + COOLDOWN_429
+                        last = f"{kid}/{mdl}: {e}"
+                        continue
+
+                    except _KeyFail as e:
+                        had_other = True
+                        thu += 1
+                        n = int(num(r.get("So_loi_lien_tiep"))) + 1
+                        status = "Error" if (e.permanent or n >= self.max_loi_key) else "Active"
+                        self.book.update("GEMINI_KEYS", r["_row"], {
+                            "Da_dung_hom_nay": int(used), "So_loi_lien_tiep": n,
+                            "Loi_gan_nhat": e.msg[:300], "Trang_thai": status, "Cap_nhat_luc": stamp})
+                        r["So_loi_lien_tiep"] = n
+                        if status == "Error":
+                            r["Trang_thai"] = "Error"
+                        last = f"{kid}/{mdl}: {e.msg}"
+                        continue
+
+                    except _BadOutput as e:
+                        # key vẫn chạy (tốn 1 lượt) nhưng đầu ra không dùng được -> thử key khác
+                        had_other = True
+                        thu += 1
+                        c[0] = used + 1
+                        self.book.update("GEMINI_KEYS", r["_row"], {
+                            "Da_dung_hom_nay": int(c[0]), "So_loi_lien_tiep": 0, "Cap_nhat_luc": stamp})
+                        last = f"{kid}/{mdl}: {e}"
+                        continue
+
+                    # thành công
                     self.book.update("GEMINI_KEYS", r["_row"], {
-                        "Da_dung_hom_nay": int(used), "So_loi_lien_tiep": n, "Loi_gan_nhat": e.msg[:300],
-                        "Trang_thai": status, "Cap_nhat_luc": stamp})
-                    r["So_loi_lien_tiep"] = n
-                    last = f"{kid}/{mdl}: {e.msg}"
-                    continue
-                except _BadOutput as e:
-                    # key vẫn hoạt động (đã tốn 1 lượt) nhưng đầu ra không dùng được -> thử key khác
-                    c[0] = used + 1
-                    self.book.update("GEMINI_KEYS", r["_row"], {
-                        "Da_dung_hom_nay": int(c[0]), "So_loi_lien_tiep": 0, "Cap_nhat_luc": stamp})
-                    last = f"{kid}/{mdl}: {e}"
-                    continue
-                self.book.update("GEMINI_KEYS", r["_row"], {
-                    "Da_dung_hom_nay": int(used) + 1, "So_loi_lien_tiep": 0, "Loi_gan_nhat": "",
-                    "Cap_nhat_luc": stamp})
-                return data
+                        "Da_dung_hom_nay": int(used) + 1, "So_loi_lien_tiep": 0, "Loi_gan_nhat": "",
+                        "Cap_nhat_luc": stamp})
+                    return data
+
+            # Hết một vòng qua mọi model. Nếu chỉ toàn 429 thì chờ rồi thử lại 1 vòng.
+            if had_429 and not had_other and rnd < ROUNDS - 1:
+                time.sleep(WAIT_ALL_429)
+                continue
+            break
+
         raise GeminiError(f"Gemini lỗi (đã thử model: {', '.join(models)}). Lỗi cuối: {last}")
 
     @staticmethod
