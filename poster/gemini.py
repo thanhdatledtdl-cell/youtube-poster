@@ -187,7 +187,7 @@ class GeminiPool:
                             pass
                         last = f"{kid}/{mdl}: {e}"
                         time.sleep(ATTEMPT_GAP_429)
-                          continue
+                        continue
 
                     except _KeyFail as e:
                         had_other = True
@@ -257,13 +257,13 @@ class GeminiPool:
                 raise _Transient(f"HTTP {code}: {body}")
             if code == 429:
                 q = re.search(r'"quotaId":\s*"([^"]+)"', resp.text)
-            rd = re.search(r'"retryDelay":\s*"([\d.]+)s"', resp.text)
-            extra = ""
-            if q:
-                extra += f" quotaId={q.group(1)}"
-            if rd:
-                extra += f" retryDelay={rd.group(1)}s"
-            raise _QuotaFail(f"HTTP 429{extra}: {body}")
+                rd = re.search(r'"retryDelay":\s*"([\d.]+)s"', resp.text)
+                extra = ""
+                if q:
+                    extra += f" quotaId={q.group(1)}"
+                if rd:
+                    extra += f" retryDelay={rd.group(1)}s"
+                raise _QuotaFail(f"HTTP 429{extra}: {body}")
             if code == 404:
                 raise _ModelGone(f"404 {model}: {body}")
             msg = f"HTTP {code}: {body}"
