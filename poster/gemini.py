@@ -1,4 +1,4 @@
-"""Gọi Gemini để sinh tiêu đề / mô tả / tag, xoay vòng key trong tab GEMINI_KEYS.
+"""Gọi Gemini để sinh tiêu đề / mô tả / tag, xoay vòng key trong tab API_KEYS.
 
 - Ô Model (tab PROMPT) ghi nhiều model cách nhau dấu phẩy, ưu tiên từ trái sang phải:
   "gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.5-flash"
@@ -105,11 +105,13 @@ class GeminiPool:
         self.book, self.so_key_thu, self.max_loi_key = book, int(so_key_thu), int(max_loi_key)
 
     def _load_candidates(self):
-        _, rows = self.book.read("GEMINI_KEYS")
+        _, rows = self.book.read("API_KEYS")
         now = now_vn()
         today = now.date()
         cands = []
         for r in rows:
+            if txt(r.get("Nha_cung_cap")) not in ("", "Gemini"):
+                continue
             key = txt(r.get("API_Key"))
             if not key or txt(r.get("Trang_thai")) != "Active":
                 continue
@@ -123,7 +125,7 @@ class GeminiPool:
             if used < limit:
                 cands.append([used, r, key])
         if not cands:
-            raise GeminiError("Không còn key Gemini nào Active và còn lượt trong ngày (xem tab GEMINI_KEYS)")
+            raise GeminiError("Không còn key Gemini nào Active và còn lượt trong ngày (xem tab API_KEYS)")
         # ít dùng nhất trước; bằng nhau thì ngẫu nhiên để các lần chạy song song không dồn vào 1 key
         cands.sort(key=lambda c: (c[0], random.random()))
         return cands
@@ -133,7 +135,13 @@ class GeminiPool:
         if not models:
             raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
 
-        cands = self._load_candidates()
+        try:
+            cands = self._load_candidates()
+        except GeminiError:
+            data = self._groq_fallback(prompt)
+            if data is not None:
+                return data
+            raise
         last = ""
 
         for rnd in range(ROUNDS):
@@ -179,7 +187,7 @@ class GeminiPool:
                             delay = max(delay, 3600)
                         _COOL[(kid, mdl)] = time.time() + delay
                         try:
-                            self.book.update("GEMINI_KEYS", r["_row"], {
+                            self.book.update("API_KEYS", r["_row"], {
                                 "Loi_gan_nhat": str(e)[:300], "Cap_nhat_luc": stamp,
                                 "Nghi_den": fmt_dt(now_vn() + timedelta(seconds=delay)),
                                 "So_lan_429": int(num(r.get("So_lan_429"))) + 1})
@@ -194,7 +202,7 @@ class GeminiPool:
                         thu += 1
                         n = int(num(r.get("So_loi_lien_tiep"))) + 1
                         status = "Error" if (e.permanent or n >= self.max_loi_key) else "Active"
-                        self.book.update("GEMINI_KEYS", r["_row"], {
+                        self.book.update("API_KEYS", r["_row"], {
                             "Da_dung_hom_nay": int(used), "So_loi_lien_tiep": n,
                             "Loi_gan_nhat": e.msg[:300], "Trang_thai": status, "Cap_nhat_luc": stamp})
                         r["So_loi_lien_tiep"] = n
@@ -208,13 +216,13 @@ class GeminiPool:
                         had_other = True
                         thu += 1
                         c[0] = used + 1
-                        self.book.update("GEMINI_KEYS", r["_row"], {
+                        self.book.update("API_KEYS", r["_row"], {
                             "Da_dung_hom_nay": int(c[0]), "So_loi_lien_tiep": 0, "Cap_nhat_luc": stamp})
                         last = f"{kid}/{mdl}: {e}"
                         continue
 
                     # thành công
-                    self.book.update("GEMINI_KEYS", r["_row"], {
+                    self.book.update("API_KEYS", r["_row"], {
                         "Da_dung_hom_nay": int(used) + 1, "So_loi_lien_tiep": 0, "Loi_gan_nhat": "", "Nghi_den": "",
                         "Cap_nhat_luc": stamp})
                     return data
@@ -225,7 +233,74 @@ class GeminiPool:
                 continue
             break
 
+        data = self._groq_fallback(prompt)
+        if data is not None:
+            return data
         raise GeminiError(f"Gemini lỗi (đã thử model: {', '.join(models)}). Lỗi cuối: {last}")
+
+    def _groq_fallback(self, prompt):
+        """Gemini loi -> thu Groq (tab API_KEYS). Khong co key Groq thi tra None."""
+        try:
+            _, rows = self.book.read("API_KEYS")
+        except Exception:
+            return None
+        now = now_vn()
+        for r in rows:
+            if txt(r.get("Nha_cung_cap")) != "Groq":
+                continue
+            key = txt(r.get("API_Key"))
+            if not key or txt(r.get("Trang_thai")) != "Active":
+                continue
+            nghi = to_dt(r.get("Nghi_den"))
+            if nghi is not None and nghi > now:
+                continue
+            models = [m.strip() for m in re.split(r"[,;\n]", txt(r.get("Model")) or "qwen/qwen3.8-27b, openai/gpt-oss-120b") if m.strip()]
+            for mdl in models:
+                try:
+                    resp = requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json={"model": mdl,
+                              "messages": [{"role": "user", "content": prompt}],
+                              "temperature": 0.7, "max_tokens": 4096},
+                        timeout=60)
+                except requests.RequestException:
+                    continue
+                if resp.status_code == 200:
+                    try:
+                        text = resp.json()["choices"][0]["message"]["content"]
+                        data = parse_json_text(text)
+                    except Exception:
+                        continue
+                    print(f"Groq {txt(r.get('Key_ID'))}/{mdl} viet metadata thay Gemini")
+                    try:
+                        self.book.update("API_KEYS", r["_row"], {
+                            "Loi_gan_nhat": "", "Nghi_den": "",
+                            "Cap_nhat_luc": fmt_dt(now_vn())})
+                    except Exception:
+                        pass
+                    return data
+                if resp.status_code == 429:
+                    wait = 3600
+                    m = re.search(r"try again in ([0-9.]+)s", resp.text)
+                    if m:
+                        wait = max(60, min(86400, int(float(m.group(1))) + 5))
+                    try:
+                        self.book.update("API_KEYS", r["_row"], {
+                            "Nghi_den": fmt_dt(now_vn() + timedelta(seconds=wait)),
+                            "So_lan_429": int(num(r.get("So_lan_429"))) + 1,
+                            "Loi_gan_nhat": f"HTTP 429 {mdl}",
+                            "Cap_nhat_luc": fmt_dt(now_vn())})
+                    except Exception:
+                        pass
+                    break
+                try:
+                    self.book.update("API_KEYS", r["_row"], {
+                        "Loi_gan_nhat": f"HTTP {resp.status_code} {mdl}: {resp.text[:200]}",
+                        "Cap_nhat_luc": fmt_dt(now_vn())})
+                except Exception:
+                    pass
+        return None
 
     @staticmethod
     def _call_retry(model: str, key: str, prompt: str) -> dict:
