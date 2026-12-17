@@ -1,0 +1,22 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  py-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: py_compile poster + tests + file goc
+        run: |
+          python -m py_compile poster/*.py tests/*.py
+          shopt -s nullglob
+          files=(*.py)
+          if [ ${#files[@]} -gt 0 ]; then
+            python -m py_compile "${files[@]}"
+          fi
