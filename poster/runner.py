@@ -11,6 +11,7 @@ Ghi Sheet GIỐNG HỆT n8n để 3 script Apps Script (phân bổ, Telegram, re
 import os
 import re
 import tempfile
+import time
 import traceback
 from datetime import timedelta
 
@@ -39,6 +40,7 @@ class Runner:
         self.now_fn = now_fn
         self.results = []          # để in bảng tổng kết
         self.sysc = {}
+        self._gemini_failed = False
 
     # ------------------------------------------------------------------ điểm móc (test thay thế được)
     def make_yt(self, api):
@@ -186,7 +188,7 @@ class Runner:
                 return
 
         # --- MỚI: đăng xong thì viết sẵn nội dung cho các dòng Cho_dang kế tiếp
-        if posted > 0:
+        if posted > 0 and not self._gemini_failed:
             self._prewrite(p, prompt, tab, sysc["prewrite"])
 
         self._note(pid, "XONG", f"đăng {posted}, lỗi {failed}", posted, failed)
@@ -278,12 +280,20 @@ class Runner:
     def _meta(self, p, row, prompt):
         title, desc = txt(row.get("Tieu_de_youtube")), str(row.get("Mo_ta_youtube") or "").strip()
         tags = [t.strip() for t in re.split(r"[,\n]", txt(row.get("The_tag"))) if t.strip()]
-        if not (title and desc and tags):          # chỉ gọi AI khi thiếu ô; ô đã có giữ nguyên
-            if prompt is None:
-                raise GeminiError(f"Thiếu prompt: Prompt_name '{txt(p.get('Prompt_name'))}' không có trong tab PROMPT "
-                                  "hoặc Active = FALSE")
-            data = self._ask_gemini(p, row, prompt)
-            title, desc, tags = title or data["title"], desc or data["description"], tags or data["tags"]
+        if not (title and desc and tags):
+            try:
+                if prompt is None:
+                    raise GeminiError(f"Thiếu prompt: Prompt_name '{txt(p.get('Prompt_name'))}' không có trong tab PROMPT hoặc Active = FALSE")
+                data = self._ask_gemini(p, row, prompt)
+                title, desc, tags = title or data["title"], desc or data["description"], tags or data["tags"]
+            except GeminiError as e:
+                self._gemini_failed = True
+                print(f"::warning::Gemini lỗi, dùng metadata dự phòng: {e}")
+                src = txt(row.get("Tieu_de_video"))
+                title = title or src
+                desc = desc or (f"{src}\n\nThành Đạt LED (TDL LED) - Bừng sáng không gian.\n"
+                                "Liên hệ tư vấn: 0986474671 - 0867933396\n#TDLLED #ThanhDatLED")
+                tags = tags or (["TDL LED", "Thành Đạt LED"] + ([src[:50]] if src else []))
         if not title:
             raise GeminiError("Không có tiêu đề (Gemini không trả title)")
         return meta_mod.finalize(title, desc, tags, is_short=txt(p.get("Loai")).lower() == "ngan")
@@ -317,6 +327,7 @@ class Runner:
                 if has_t and has_d and has_g:
                     continue                                    # đã đủ nội dung
                 try:
+                    time.sleep(20)
                     data = self._ask_gemini(p, r, prompt)
                 except GeminiError as e:
                     print(f"::warning::{pid}: viết sẵn dừng (Gemini lỗi/hết key), lần sau viết tiếp: {e}")
@@ -344,8 +355,8 @@ class Runner:
         msg = f"[{stage}] {type(e).__name__}: {e}"[:500]
         cur = self._locate(tab, link, ("Dang_xu_ly",))
         if cur is not None:
-            thu = int(num(cur.get("So_lan_thu"))) + 1
-            status = "Loi" if thu >= self.sysc["max_loi"] else "Cho_dang"
+            thu = int(num(cur.get("So_lan_thu"))) + (0 if stage == "gemini" else 1)
+            status = "Loi" if stage != "gemini" and thu >= self.sysc["max_loi"] else "Cho_dang"
             self.book.update(tab, cur["_row"], {"Trang_thai_dang": status, "So_lan_thu": thu,
                                                 "Loi": msg, "Lock_time": ""})
         cost = self.sysc["quota_video"] if stage == "upload" else 0    # lỗi trước khi gọi YouTube thì không tốn quota
