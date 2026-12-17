@@ -103,6 +103,7 @@ class GeminiPool:
     def __init__(self, book, so_key_thu=3, max_loi_key=3):
         # so_key_thu: số key LỖI THẬT tối đa được thử cho mỗi model (429 không tính)
         self.book, self.so_key_thu, self.max_loi_key = book, int(so_key_thu), int(max_loi_key)
+        self._prefer_groq = False
 
     def _load_candidates(self):
         _, rows = self.book.read("API_KEYS")
@@ -135,6 +136,10 @@ class GeminiPool:
         if not models:
             raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
 
+        if self._prefer_groq:
+            data = self._groq_fallback(prompt)
+            if data is not None:
+                return data
         try:
             cands = self._load_candidates()
         except GeminiError:
@@ -245,16 +250,27 @@ class GeminiPool:
         except Exception:
             return None
         now = now_vn()
+        groq_rows = []
         for r in rows:
             if txt(r.get("Nha_cung_cap")) != "Groq":
                 continue
-            key = txt(r.get("API_Key"))
-            if not key or txt(r.get("Trang_thai")) != "Active":
+            if not txt(r.get("API_Key")) or txt(r.get("Trang_thai")) != "Active":
                 continue
             nghi = to_dt(r.get("Nghi_den"))
             if nghi is not None and nghi > now:
                 continue
+            used = int(num(r.get("Da_dung_hom_nay")))
+            cap = to_dt(r.get("Cap_nhat_luc"))
+            if cap is None or cap.date() != now.date():
+                used = 0
+            groq_rows.append([used, r])
+        # ít dùng hôm nay trước; bằng nhau thì ngẫu nhiên, không dồn vào GROQ01
+        groq_rows.sort(key=lambda x: (x[0], random.random()))
+        for used, r in groq_rows:
+            key = txt(r.get("API_Key"))
             models = [m.strip() for m in re.split(r"[,;\n]", txt(r.get("Model")) or "qwen/qwen3.8-27b, openai/gpt-oss-120b") if m.strip()]
+            if now.minute % 2 == 1:
+                models = models[::-1]
             for mdl in models:
                 try:
                     resp = requests.post(
@@ -276,9 +292,11 @@ class GeminiPool:
                     try:
                         self.book.update("API_KEYS", r["_row"], {
                             "Loi_gan_nhat": "", "Nghi_den": "",
+                            "Da_dung_hom_nay": used + 1,
                             "Cap_nhat_luc": fmt_dt(now_vn())})
                     except Exception:
                         pass
+                    self._prefer_groq = True
                     return data
                 if resp.status_code == 429:
                     wait = 3600
