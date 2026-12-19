@@ -103,7 +103,7 @@ class GeminiPool:
     def __init__(self, book, so_key_thu=3, max_loi_key=3):
         # so_key_thu: số key LỖI THẬT tối đa được thử cho mỗi model (429 không tính)
         self.book, self.so_key_thu, self.max_loi_key = book, int(so_key_thu), int(max_loi_key)
-        self._prefer_groq = False
+        self._prefer_groq = False; self.used_key_ids = []
 
     def _load_candidates(self):
         _, rows = self.book.read("API_KEYS")
@@ -273,7 +273,7 @@ class GeminiPool:
                 models = models[::-1]
             for mdl in models:
                 try:
-                    _gian_cach_ai(txt(r.get("Key_ID"))); self.used_key_ids.append(txt(r.get("Key_ID"))); _ghi_nhan_key(self.book, r, used); resp = requests.post(
+                    resp = requests.post(
                         "https://api.groq.com/openai/v1/chat/completions",
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                         json={"model": mdl,
@@ -335,7 +335,7 @@ class GeminiPool:
     def _call(model: str, key: str, prompt: str) -> dict:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
-            _gian_cach_ai(txt(r.get("Key_ID"))); self.used_key_ids.append(txt(r.get("Key_ID"))); _ghi_nhan_key(self.book, r, used); resp = requests.post(
+            resp = requests.post(
                 url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                 json={"contents": [{"parts": [{"text": prompt}]}],
                       "generationConfig": {"responseMimeType": "application/json",
