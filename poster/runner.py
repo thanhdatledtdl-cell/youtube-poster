@@ -381,7 +381,7 @@ class Runner:
         - Lưu bản Gemini thô; đến lượt đăng, _meta sẽ đọc ô và chạy finalize đúng 1 lần.
         - Lỗi ở đây KHÔNG được làm hỏng video vừa đăng: chỉ cảnh báo rồi bỏ qua.
         """
-        so_dong = min(so_dong, 2); _keys = self.book.read("API_KEYS")[1] if not self.dry_run else []; _san = sum(1 for _r in _keys if txt(_r.get("API_Key")) and txt(_r.get("Trang_thai")) == "Active" and "GROQ_ORG_RESTRICTED" not in txt(_r.get("Ghi_chu")) and txt(_r.get("Nghi_den")) <= self.now_fn().strftime("%Y-%m-%d %H:%M:%S")); print(f"[AI] Prewrite: {_san} key san sang (Groq uu tien, Gemini du phong)"); so_dong = 0 if _san < 3 else (1 if _san < 6 else so_dong)         so_dong = 0 if (prompt is None or self.dry_run) else so_dong
+        so_dong = min(so_dong, 2); _keys = self.book.read("API_KEYS")[1] if not self.dry_run else []; _san = sum(1 for _r in _keys if txt(_r.get("API_Key")) and txt(_r.get("Trang_thai")) == "Active" and "GROQ_ORG_RESTRICTED" not in txt(_r.get("Ghi_chu")) and txt(_r.get("Nghi_den")) <= self.now_fn().strftime("%Y-%m-%d %H:%M:%S")); print(f"[AI] Prewrite: {_san} key san sang (Groq uu tien, Gemini du phong)"); so_dong = 0 if _san < 3 else (1 if _san < 6 else so_dong); so_dong = 0 if (prompt is None or self.dry_run) else so_dong
           
         pid = txt(p.get("ID"))
         try:
