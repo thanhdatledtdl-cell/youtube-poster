@@ -17,6 +17,7 @@ from datetime import timedelta
 
 from . import meta as meta_mod
 from . import schedule
+from .sheet import is_sheets_429
 from .gemini import GeminiError, GeminiPool, build_prompt
 from .util import file_id, fmt_dt, now_vn, num, quota_day, to_dt, truthy, txt
 
@@ -41,6 +42,7 @@ class Runner:
         self.results = []          # để in bảng tổng kết
         self.sysc = {}
         self._gemini_failed = False
+        self.sheets_errors = []  # đường ống lỗi 429 Sheets, nổi bật trong summary
 
     # ------------------------------------------------------------------ điểm móc (test thay thế được)
     def make_yt(self, api):
@@ -75,6 +77,18 @@ class Runner:
         return self.sysc
 
     def run(self):
+        # 1 request batchGet cho 4 tab hệ thống thay vì 4 request đọc riêng
+        # (+ tra worksheet từng tab như trước).
+        try:
+            self.book.preload(["HE_THONG", "CONFIG", "API", "PROMPT"])
+        except Exception as e:  # noqa: BLE001
+            if not is_sheets_429(e):
+                raise
+            self.sheets_errors.append(("hệ thống", str(e)))
+            self._note("-", "LỖI 429 Sheets", f"không đọc được HE_THONG/CONFIG/API/PROMPT sau khi thử lại: {e}; không phạt video nào, watchdog sẽ bù khung trống")
+            print(f"::error::LỖI 429 Sheets: {e}")
+            self._summary()
+            return self.results
         sysc = self.load_system()
         _, config = self.book.read("CONFIG")
         _, apis = self.book.read("API")
@@ -92,6 +106,29 @@ class Runner:
         for x in self.only:
             if x not in known:
                 print(f"::error::Không có đường ống '{x}' trong CONFIG (ID có: {', '.join(sorted(known))})")
+        # Chỉ đọc tab kênh của đường ống đến giờ (hoặc được chỉ định/force),
+        # gộp 1 request batchGet cùng THEO_DOI/API_KEYS. Trước đây mọi run
+        # (5 phút/lần) đọc toàn bộ tab kênh + tra worksheet từng tab -> 429.
+        due_tabs = []
+        for p in config:
+            pid = txt(p.get("ID"))
+            if not pid or (self.only and pid not in self.only):
+                continue
+            if not truthy(p.get("Active")) and not self.only:
+                continue
+            if not self.force and schedule.due_slot(
+                    now, schedule.parse_slots(txt(p.get("Gio_dang"))), sysc["tol"]) is None:
+                continue
+            if txt(p.get("Tab_du_lieu")):
+                due_tabs.append(txt(p.get("Tab_du_lieu")))
+        if due_tabs:
+            try:
+                self.book.preload(due_tabs + ["THEO_DOI", "API_KEYS"])
+            except Exception as e:  # noqa: BLE001
+                if not is_sheets_429(e):
+                    raise
+                self.sheets_errors.append(("preload", str(e)))
+                print(f"::error::LỖI 429 Sheets khi đọc lô tab kênh: {e}")
         for p in config:
             pid = txt(p.get("ID"))
             if not pid or (self.only and pid not in self.only):
@@ -100,8 +137,23 @@ class Runner:
                 self._pipeline(p, api_by, prompt_by, now)
             except Exception as e:  # noqa: BLE001 - 1 đường ống lỗi không được kéo sập các đường ống khác
                 traceback.print_exc()
-                self._note(pid, "LỖI", f"{type(e).__name__}: {e}")
-                print(f"::error::{pid}: {type(e).__name__}: {e}")
+
+                if is_sheets_429(e):
+                    # Quota Sheets tạm thời: không phạt video/So_lan_thu, không
+                    # chuyển Loi; khung trống để watchdog bù an toàn.
+                    self.sheets_errors.append((pid, str(e)))
+                    self._note(pid, "LỖI 429 Sheets", f"{e}; không phạt video, watchdog sẽ bù khung trống")
+                    print(f"::error::{pid}: LỖI 429 Sheets (quota đọc/ghi): {e}")
+                else:
+                    self._note(pid, "LỖI", f"{type(e).__name__}: {e}")
+                    print(f"::error::{pid}: {type(e).__name__}: {e}")
+            finally:
+                try:
+                    self.book.flush()  # ghi gộp API_KEYS 1 request cuối đường ống
+                except Exception as e:  # noqa: BLE001
+                    if is_sheets_429(e):
+                        self.sheets_errors.append((pid, f"ghi API_KEYS: {e}"))
+                    print(f"::error::{pid}: ghi gộp API_KEYS lỗi: {type(e).__name__}: {e}")
         self._summary()
         return self.results
 
@@ -118,6 +170,13 @@ class Runner:
         if not tab:
             return self._note(pid, "LỖI", "CONFIG thiếu Tab_du_lieu")
 
+
+        # Lọc giờ TRƯỚC khi đọc tab kênh: run 5 phút/lần không quét toàn bộ
+        # tab kênh nữa (nguyên nhân chính gây 429 quota đọc).
+        if not self.force:
+            _slot = schedule.due_slot(now, schedule.parse_slots(txt(p.get("Gio_dang"))), sysc["tol"])
+            if _slot is None:
+                return self._note(pid, "CHƯA ĐẾN GIỜ", f"Gio_dang = '{txt(p.get('Gio_dang')) or '(mỗi giờ)'}'")
         headers, rows = self.book.read(tab)
         miss = [c for c in VIDEO_COLS if c not in headers]
         if miss:
@@ -254,7 +313,16 @@ class Runner:
             category = int(num(p.get("Category_id"), 22)) or 22
             vid = self.upload(yt, path, m, category, privacy)
         except Exception as e:  # noqa: BLE001
+
             from .youtube import QuotaError
+            if is_sheets_429(e):
+                # Lỗi quota Sheets (vd đọc/ghi API_KEYS): thả khóa, không tăng
+                # So_lan_thu, không chuyển Loi; ném lên để summary nổi bật.
+                try:
+                    self._release(tab, link)
+                except Exception:  # noqa: BLE001 - Sheets đang 429, khóa tự hết hạn
+                    pass
+                raise
             if isinstance(e, QuotaError):
                 self._release(tab, link)
                 return "quota"
@@ -344,6 +412,9 @@ class Runner:
                     print(f"   ✍️ đã viết sẵn nội dung: {txt(r.get('Tieu_de_video'))[:50]}")
         except Exception as e:  # noqa: BLE001
             print(f"::warning::{pid}: viết sẵn thất bại, bỏ qua: {type(e).__name__}: {e}")
+            if is_sheets_429(e):
+                self.sheets_errors.append((pid, f"viết sẵn: {e}"))
+                print(f"::error::{pid}: LỖI 429 Sheets khi viết sẵn: {e}")
 
     # ------------------------------------------------------------------ ghi nhận lỗi / nhật ký
     def _release(self, tab, link):
@@ -377,6 +448,14 @@ class Runner:
     def _summary(self):
         lines = ["| Đường ống | Kết quả | Chi tiết |", "|---|---|---|"]
         lines += [f"| {r['id']} | {r['status']} | {r['msg']} |" for r in self.results]
+
+        if self.sheets_errors:
+            lines += ["", "### ❌ LỖI 429 Sheets (quota đọc/ghi Google Sheets)", ""]
+            lines += [f"- **{pid}**: {msg} — không phạt video, watchdog sẽ bù khung trống"
+                      for pid, msg in self.sheets_errors]
+        stats = self.book.stats_line()
+        if stats:
+            lines += ["", stats]
         text = "\n".join(lines)
         print("\n" + text)
         path = os.environ.get("GITHUB_STEP_SUMMARY")
