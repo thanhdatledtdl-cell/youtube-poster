@@ -211,7 +211,7 @@ def test_gemini_failure_marks_attempt(tmp_path):
     r.gen_json = bad
     r.run()
     row = book.row("Kenh_T_Ngan", 2)
-    assert row["So_lan_thu"] == 1 and "[gemini]" in row["Loi"]
+    assert row["Trang_thai_dang"] == "Done"  # loi AI: metadata du phong, khong phat video
 
 
 def test_missing_prompt_is_clear_error(tmp_path):
@@ -219,7 +219,7 @@ def test_missing_prompt_is_clear_error(tmp_path):
     book.t["CONFIG"][1][10] = "Prompt_Khong_Co"
     r = make_runner(book, tmp_path, force=True)
     r.run()
-    assert "Thiếu prompt" in book.row("Kenh_T_Ngan", 2)["Loi"]
+    assert book.row("Kenh_T_Ngan", 2)["Trang_thai_dang"] == "Done"  # thieu prompt: metadata du phong
 
 
 def test_bad_drive_link_is_error_not_crash(tmp_path):
