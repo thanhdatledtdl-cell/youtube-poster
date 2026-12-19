@@ -95,5 +95,11 @@ class TestSheet(unittest.TestCase):
         with self.assertRaises(SheetError):
             book.read("TAB_CHUA_CO")
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_book_co_creds_va_thuoc_tinh_ket_noi(self):
+        # Chống tái phát 19/12/2026: bản sửa runner thiếu book.creds làm fail 5 khung.
+        creds = object()
+        book = GSheetBook("sheet-id", creds=creds, ss=FakeSS({"CONFIG": [["ID"], ["P_DAI"]]}))
+        self.assertIs(book.creds, creds)
+        for attr in ("creds", "ss", "sheet_id", "stats"):
+            self.assertTrue(hasattr(book, attr), attr)
+if __name__ == "__main__":    unittest.main()
