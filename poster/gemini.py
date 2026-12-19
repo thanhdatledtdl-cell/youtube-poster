@@ -136,7 +136,7 @@ class GeminiPool:
         if not models:
             raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
 
-        _AI_NGAN_SACH.update({"calls": 0, "429": 0}); print('[AI] Uu tien Groq -> Gemini; tran 6 lan goi/video, dung som sau 3 lan 429 lien tiep.'); if True:
+        if not _AI_NGAN_SACH.update({"calls": 0, "429": 0}) and not print('[AI] Uu tien Groq -> Gemini; tran 6 lan goi/video, dung som sau 3 lan 429 lien tiep.'):
             data = self._groq_fallback(prompt)
             if data is not None:
                 return data
