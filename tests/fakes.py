@@ -7,7 +7,7 @@ class FakeBook(BookBase):
     email = "fake@test.iam"
 
     def __init__(self, tables):
-        self.t = {k: [list(r) for r in v] for k, v in tables.items()}; [r.extend(["Gemini", ""]) for r in self.t.get("GEMINI_KEYS", [[]])[1:]]; [r.extend(["Groq", ""]) for r in self.t.get("GROQ_KEYS", [[]])[1:]]; self.t.setdefault("API_KEYS", [self.t["GEMINI_KEYS"][0] + ["Nha_cung_cap", "Model"]] + self.t["GEMINI_KEYS"][1:] + self.t.get("GROQ_KEYS", [[]])[1:]) if "GEMINI_KEYS" in self.t else None
+        self.t = {k: [list(r) for r in v] for k, v in tables.items()}; [r.extend(["", 0, "Gemini", ""]) for r in self.t.get("GEMINI_KEYS", [[]])[1:]]; [r.extend(["", 0, "Groq", ""]) for r in self.t.get("GROQ_KEYS", [[]])[1:]]; self.t.setdefault("API_KEYS", [self.t["GEMINI_KEYS"][0] + ["Nghi_den", "So_lan_429", "Nha_cung_cap", "Model"]] + self.t["GEMINI_KEYS"][1:] + self.t.get("GROQ_KEYS", [[]])[1:]) if "GEMINI_KEYS" in self.t else None
 
     def read(self, name):
         if name not in self.t:
