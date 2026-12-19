@@ -168,7 +168,7 @@ class GeminiPool:
 
                     stamp = fmt_dt(now_vn())
                     try:
-                        data = self._call_retry(mdl, key, prompt)
+                        _gian_cach_ai(kid); self.used_key_ids.append(kid); _ghi_nhan_key(self.book, r, used); data = self._call_retry(mdl, key, prompt)
 
                     except _Transient as e:
                         # model quá tải: không phải lỗi key -> sang model kế
@@ -266,7 +266,7 @@ class GeminiPool:
             groq_rows.append([used, r])
         # ít dùng hôm nay trước; bằng nhau thì ngẫu nhiên, không dồn vào GROQ01
         groq_rows = _xep_key(groq_rows)
-        for used, r in groq_rows:
+        for used, r in groq_rows:            
             key = txt(r.get("API_Key"))
             models = [m.strip() for m in re.split(r"[,;\n]", txt(r.get("Model")) or "qwen/qwen3.8-27b, openai/gpt-oss-120b") if m.strip()]
             if now.minute % 2 == 1:
