@@ -377,7 +377,7 @@ def _xep_key(cands):
     cands.sort(key=lambda c: (c[0], cap_ts(c), random.random()))
     if len(cands) > 1:
         moi_nhat = max(cands, key=cap_ts)
-        if cap_ts(moi_nhat) and now_vn().timestamp() - cap_ts(moi_nhat) < 900:
+        if cap_ts(moi_nhat) and now_vn().timestamp() - cap_ts(moi_nhat) < 900 and cap_ts(moi_nhat) - max(cap_ts(c) for c in cands if c is not moi_nhat) >= 60:
             cands.remove(moi_nhat)
             cands.append(moi_nhat)
     return cands
