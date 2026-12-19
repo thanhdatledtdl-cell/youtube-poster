@@ -393,10 +393,10 @@ def _gian_cach_ai(key_id):
     _LAST_KEY_ID[0] = key_id
 
 
-def _ghi_nhan_key(book, r, used):    print(f"  Key_ID dung: {txt(r.get('Key_ID'))}")
+def _ghi_nhan_key(book, r, used):
     # Ghi nhận lượt gọi TRƯỚC khi gọi API: run gần nhau đọc API_KEYS sẽ thấy
     # Cap_nhat_luc mới + Da_dung tăng nên không chọn trùng Key_ID.
     try:
-        book.update("API_KEYS", r["_row"], {"Da_dung_hom_nay": int(used) + 1, "Cap_nhat_luc": fmt_dt(now_vn())})
+        print(f"  Key_ID dung: {txt(r.get('Key_ID'))}"); book.update("API_KEYS", r["_row"], {"Da_dung_hom_nay": int(used) + 1, "Cap_nhat_luc": fmt_dt(now_vn())})
     except Exception as e:
         print(f"[AI] Không ghi nhận được key {r.get('Key_ID')}: {e}")
