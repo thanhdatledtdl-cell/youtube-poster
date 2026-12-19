@@ -51,7 +51,7 @@ def is_sheets_429(e):
         return False
     s = str(e).lower()
     return ("sheets" in s or "quota" in s or "read requests" in s
-            or "apierror" in type(e).__name__.lower())
+            or "write requests" in s)
 
 
 def _retry_after(e):
@@ -187,7 +187,7 @@ class GSheetBook(BookBase):
         try:
             res = self._call(lambda: self.ss.values_get(
                 _q(name), params={"valueRenderOption": "UNFORMATTED_VALUE"}), "read")
-        except gspread.exceptions.APIError as e:
+        except Exception as e:
             if _status(e) == 400 and "parse range" in str(e).lower():
                 raise SheetError(f"Không thấy tab '{name}' trong Sheet")
             raise
