@@ -118,11 +118,12 @@ class BookBase:
 
 
 class GSheetBook(BookBase):
-    def __init__(self, sheet_id, sa_info=None, ss=None):
+    def __init__(self, sheet_id, sa_info=None, ss=None, creds=None):
+      
         self._cache = {}    # tên tab -> (headers, rows)
         self._index = {}    # tên tab -> {_row: dict dòng}
         self._pending = {}  # (tab, row) -> fields chờ flush()
-        self.stats = {"read": 0, "write": 0, "retry": 0}
+        self.sheet_id = sheet_id; self.creds = creds; self.stats = {"read": 0, "write": 0, "retry": 0}
         self._budget = float(os.environ.get("SHEETS_RETRY_BUDGET_S", "200"))
         self._last_call = 0.0
         atexit.register(self._flush_quiet)
