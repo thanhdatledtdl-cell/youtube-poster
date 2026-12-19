@@ -36,7 +36,7 @@ MAX_429_MODEL = 2      # mỗi model, gặp 429 ở tối đa bấy nhiêu key t
 COOLDOWN_429 = 70      # giây: key dính 429 với model nào thì nghỉ model đó chừng này giây
 WAIT_ALL_429 = 30      # giây: nếu mọi model đều chỉ bị 429, chờ rồi thử lại 1 vòng nữa
 ROUNDS = 1
-ATTEMPT_GAP_429 = 3  # giay gian cach giua cac lan thu sau khi gap 429
+AI_GAP = 8; ATTEMPT_GAP_429 = AI_GAP; _LAST_AI_CALL = [0.0]; _LAST_KEY_ID = [""]
 
 # (Key_ID, model) -> thời điểm (time.time()) hết nghỉ. Chỉ lưu trong bộ nhớ.
 _COOL: Dict[tuple, float] = {}
@@ -128,7 +128,7 @@ class GeminiPool:
         if not cands:
             raise GeminiError("Không còn key Gemini nào Active và còn lượt trong ngày (xem tab API_KEYS)")
         # ít dùng nhất trước; bằng nhau thì ngẫu nhiên để các lần chạy song song không dồn vào 1 key
-        cands.sort(key=lambda c: (c[0], random.random()))
+        _xep_key(cands)
         return cands
 
     def generate_json(self, model: str, prompt: str) -> dict:
@@ -273,7 +273,7 @@ class GeminiPool:
                 models = models[::-1]
             for mdl in models:
                 try:
-                    resp = requests.post(
+                    _gian_cach_ai(txt(r.get("Key_ID"))); self.used_key_ids.append(txt(r.get("Key_ID"))); _ghi_nhan_key(self.book, r, used); resp = requests.post(
                         "https://api.groq.com/openai/v1/chat/completions",
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                         json={"model": mdl,
@@ -335,7 +335,7 @@ class GeminiPool:
     def _call(model: str, key: str, prompt: str) -> dict:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
-            resp = requests.post(
+            _gian_cach_ai(txt(r.get("Key_ID"))); self.used_key_ids.append(txt(r.get("Key_ID"))); _ghi_nhan_key(self.book, r, used); resp = requests.post(
                 url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                 json={"contents": [{"parts": [{"text": prompt}]}],
                       "generationConfig": {"responseMimeType": "application/json",
@@ -367,3 +367,36 @@ class GeminiPool:
         except (KeyError, IndexError, TypeError, ValueError):
             raise _BadOutput("Gemini trả về rỗng (có thể bị chặn bộ lọc an toàn)")
         return parse_json_text(text)
+
+def _xep_key(cands):
+    # Xếp key ít dùng nhất trước; key vừa dùng gần nhất (Cap_nhat_luc trong 15 phút)
+    # bị đẩy xuống cuối nếu còn key khác sẵn sàng, tránh hai run gần nhau gọi cùng Key_ID.
+    def cap_ts(c):
+        d = to_dt(c[1].get("Cap_nhat_luc"))
+        return d.timestamp() if d else 0
+    cands.sort(key=lambda c: (c[0], cap_ts(c), random.random()))
+    if len(cands) > 1:
+        moi_nhat = max(cands, key=cap_ts)
+        if cap_ts(moi_nhat) and now_vn().timestamp() - cap_ts(moi_nhat) < 900:
+            cands.remove(moi_nhat)
+            cands.append(moi_nhat)
+    return cands
+
+
+def _gian_cach_ai(key_id):
+    # Giãn cách tối thiểu giữa các lần gọi AI trong một run (kể cả prewrite).
+    if _LAST_AI_CALL[0]:
+        wait = AI_GAP - (time.monotonic() - _LAST_AI_CALL[0])
+        if wait > 0:
+            time.sleep(wait)
+    _LAST_AI_CALL[0] = time.monotonic()
+    _LAST_KEY_ID[0] = key_id
+
+
+def _ghi_nhan_key(book, r, used):
+    # Ghi nhận lượt gọi TRƯỚC khi gọi API: run gần nhau đọc API_KEYS sẽ thấy
+    # Cap_nhat_luc mới + Da_dung tăng nên không chọn trùng Key_ID.
+    try:
+        book.update("API_KEYS", r["_row"], {"Da_dung_hom_nay": int(used) + 1, "Cap_nhat_luc": fmt_dt(now_vn())})
+    except Exception as e:
+        print(f"[AI] Không ghi nhận được key {r.get('Key_ID')}: {e}")
