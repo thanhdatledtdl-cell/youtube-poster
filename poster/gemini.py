@@ -393,7 +393,7 @@ def _gian_cach_ai(key_id):
     _LAST_KEY_ID[0] = key_id
 
 
-def _ghi_nhan_key(book, r, used):
+def _ghi_nhan_key(book, r, used):    print(f"  Key_ID dung: {txt(r.get('Key_ID'))}")
     # Ghi nhận lượt gọi TRƯỚC khi gọi API: run gần nhau đọc API_KEYS sẽ thấy
     # Cap_nhat_luc mới + Da_dung tăng nên không chọn trùng Key_ID.
     try:
