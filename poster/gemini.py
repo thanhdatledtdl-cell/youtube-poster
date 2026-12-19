@@ -8,7 +8,7 @@
 - Lỗi thật của key (sai key, bị khóa) -> tính lỗi, vĩnh viễn thì chuyển Error ngay.
 - Da_dung_hom_nay tự về 0 khi Cap_nhat_luc không phải hôm nay (giờ VN).
 """
-import json
+import hashlib; import json
 import random
 import re
 import time
@@ -30,13 +30,13 @@ JSON_SUFFIX = (
 )
 
 # Thời gian chờ (giây) giữa các lần thử lại khi model quá tải (503...).
-RETRY_WAITS = (5, 15, 30)
+RETRY_WAITS = (5,)  # chi thu lai 1 lan khi qua tai, bao ve quota mien phi
 
-MAX_429_MODEL = 2      # mỗi model, gặp 429 ở tối đa bấy nhiêu key thì chuyển model kế
+MAX_429_MODEL = 1; MAX_AI_CALLS_MOI_VIDEO = 6; MAX_429_LIEN_TIEP = 3; GROQ_RESTRICTED = re.compile(r'organization has been restricted|organization.*restricted', re.I)
 COOLDOWN_429 = 70      # giây: key dính 429 với model nào thì nghỉ model đó chừng này giây
 WAIT_ALL_429 = 30      # giây: nếu mọi model đều chỉ bị 429, chờ rồi thử lại 1 vòng nữa
 ROUNDS = 1
-AI_GAP = 8; ATTEMPT_GAP_429 = AI_GAP; _LAST_AI_CALL = [0.0]; _LAST_KEY_ID = [""]
+AI_GAP = 8; ATTEMPT_GAP_429 = AI_GAP; _LAST_AI_CALL = [0.0]; _AI_NGAN_SACH = {"calls": 0, "429": 0}; _LAST_KEY_ID = [""]
 
 # (Key_ID, model) -> thời điểm (time.time()) hết nghỉ. Chỉ lưu trong bộ nhớ.
 _COOL: Dict[tuple, float] = {}
@@ -136,7 +136,7 @@ class GeminiPool:
         if not models:
             raise GeminiError("Chưa chọn model (cột Model trong tab PROMPT)")
 
-        if self._prefer_groq:
+        _AI_NGAN_SACH.update({"calls": 0, "429": 0}); print('[AI] Uu tien Groq -> Gemini; tran 6 lan goi/video, dung som sau 3 lan 429 lien tiep.'); if True:
             data = self._groq_fallback(prompt)
             if data is not None:
                 return data
@@ -183,7 +183,7 @@ class GeminiPool:
 
                     except _QuotaFail as e:
                         had_429 = True
-                        n429 += 1
+                        n429 += 1; _AI_NGAN_SACH["429"] += 1
                         delay = COOLDOWN_429
                         m = re.search(r"retryDelay[\"']?\s*[:=]\s*[\"']?([\d.]+)s", str(e))
                         if m:
@@ -254,7 +254,7 @@ class GeminiPool:
         for r in rows:
             if txt(r.get("Nha_cung_cap")) != "Groq":
                 continue
-            if not txt(r.get("API_Key")) or txt(r.get("Trang_thai")) != "Active":
+            if not txt(r.get("API_Key")) or txt(r.get("Trang_thai")) != "Active" or "GROQ_ORG_RESTRICTED" in txt(r.get("Ghi_chu")):
                 continue
             nghi = to_dt(r.get("Nghi_den"))
             if nghi is not None and nghi > now:
@@ -269,9 +269,9 @@ class GeminiPool:
         for used, r in groq_rows:            
             key = txt(r.get("API_Key"))
             models = [m.strip() for m in re.split(r"[,;\n]", txt(r.get("Model")) or "qwen/qwen3.8-27b, openai/gpt-oss-120b") if m.strip()]
-            if now.minute % 2 == 1:
+            if used % 2 == 1:  # luan phien qwen/gpt-oss theo luot dung cua key
                 models = models[::-1]
-            for mdl in models:
+            for mdl in [m for m in models if not (_gian_cach_ai(txt(r.get("Key_ID"))) or _ghi_nhan_key(self.book, r, used))]:
                 try:
                     resp = requests.post(
                         "https://api.groq.com/openai/v1/chat/completions",
@@ -299,7 +299,7 @@ class GeminiPool:
                     self._prefer_groq = True
                     return data
                 if resp.status_code == 429:
-                    wait = 3600
+                    _AI_NGAN_SACH["429"] += 1; wait = 3600
                     m = re.search(r"try again in ([0-9.]+)s", resp.text)
                     if m:
                         wait = max(60, min(86400, int(float(m.group(1))) + 5))
@@ -314,7 +314,7 @@ class GeminiPool:
                     break
                 try:
                     self.book.update("API_KEYS", r["_row"], {
-                        "Loi_gan_nhat": f"HTTP {resp.status_code} {mdl}: {resp.text[:200]}",
+                        "Loi_gan_nhat": f"HTTP {resp.status_code} {mdl}: {resp.text[:200]}", **({"Trang_thai": "Inactive", "Nghi_den": fmt_dt(now_vn() + timedelta(days=30)), "Ghi_chu": "GROQ_ORG_RESTRICTED:" + hashlib.sha256(("TDL_KEY_" + key).encode()).hexdigest()[:12] + " | Can thay key Groq: to chuc bi han che, khong phai het quota. Da tu tat, dan key moi roi test tot thi tu bat lai."} if GROQ_RESTRICTED.search(resp.text) else {}),
                         "Cap_nhat_luc": fmt_dt(now_vn())})
                 except Exception:
                     pass
@@ -385,7 +385,7 @@ def _xep_key(cands):
 
 def _gian_cach_ai(key_id):
     # Giãn cách tối thiểu giữa các lần gọi AI trong một run (kể cả prewrite).
-    if _LAST_AI_CALL[0]:
+    _ = (_ for _ in ()).throw(_QuotaFail('Dung som bao ve quota mien phi: tran 6 lan goi AI/video hoac 3 lan 429 lien tiep')) if (_AI_NGAN_SACH['calls'] >= MAX_AI_CALLS_MOI_VIDEO or _AI_NGAN_SACH['429'] >= MAX_429_LIEN_TIEP) else None; _AI_NGAN_SACH['calls'] += 1; print(f"[AI] Lan goi {_AI_NGAN_SACH['calls']}/{MAX_AI_CALLS_MOI_VIDEO} cho video nay (Key_ID={key_id})")
         wait = AI_GAP - (time.monotonic() - _LAST_AI_CALL[0])
         if wait > 0:
             time.sleep(wait)
