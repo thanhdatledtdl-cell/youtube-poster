@@ -133,8 +133,8 @@ class GSheetBook(BookBase):
         if isinstance(sa_info, str):
             sa_info = json.loads(sa_info)
         self.email = sa_info.get("client_email", "")
-        creds = Credentials.from_service_account_info(sa_info, scopes=SCOPES)
-        gc = gspread.authorize(creds)
+        self.creds = Credentials.from_service_account_info(sa_info, scopes=SCOPES)
+        gc = gspread.authorize(self.creds)
         try:
             self.ss = self._call(lambda: gc.open_by_key(sheet_id), "read")
         except gspread.SpreadsheetNotFound:
