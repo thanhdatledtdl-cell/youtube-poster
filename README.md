@@ -139,3 +139,11 @@ Nếu kênh mới ở **dự án Google Cloud khác**, Client_ID/Secret và `Du_
 pip install -r requirements.txt pytest
 python -m pytest -q
 ```
+
+## Quy trình sửa code an toàn (bắt buộc)
+
+1. Mọi thay đổi runner phải qua workflow `check`: `py_compile` + toàn bộ unit test (`pytest tests`), gồm test chống thiếu `book.creds`/thuộc tính kết nối Sheets và test xoay key.
+2. Triển khai thử **một hệ trước** (Hệ 1 hoặc Hệ 2), theo dõi ít nhất một run đăng thật **Done** đúng giờ rồi mới đồng bộ hệ còn lại. Không sửa đồng thời hai hệ khi chưa có run Done kiểm chứng.
+3. Xoay key: chọn key ít dùng nhất, key vừa dùng (Cap_nhat_luc gần) không chọn lại ngay nếu còn key khác; ghi nhận Da_dung_hom_nay/Cap_nhat_luc trước khi gọi AI để hai run gần nhau không gọi cùng Key_ID. Giãn cách gọi AI tối thiểu 8 giây trong một run; prewrite 2 dòng giãn cách thêm.
+4. Chuỗi model dự phòng: Gemini `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.5-flash`; Groq `qwen/qwen3.8-27b` → `openai/gpt-oss-120b`. Key/model 429 ghi `Nghi_den` bền, chuyển key/model khác; lỗi AI không phạt video, dùng metadata dự phòng khi hết key.
+5. Test key trên giao diện phải thử cả chuỗi model, báo rõ model lỗi/model dùng được; không kết luận Key hỏng khi mới một model 429.
