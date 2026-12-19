@@ -265,7 +265,7 @@ class GeminiPool:
                 used = 0
             groq_rows.append([used, r])
         # ít dùng hôm nay trước; bằng nhau thì ngẫu nhiên, không dồn vào GROQ01
-        groq_rows.sort(key=lambda x: (x[0], random.random()))
+        groq_rows = _xep_key(groq_rows)
         for used, r in groq_rows:
             key = txt(r.get("API_Key"))
             models = [m.strip() for m in re.split(r"[,;\n]", txt(r.get("Model")) or "qwen/qwen3.8-27b, openai/gpt-oss-120b") if m.strip()]
