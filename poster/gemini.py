@@ -383,8 +383,7 @@ def _xep_key(cands):
     return cands
 
 
-def _gian_cach_ai(key_id): _ = (_ for _ in ()).throw(_QuotaFail('Dung som bao ve quota mien phi: tran 6 lan goi AI/video hoac 3 lan 429 lien tiep')) if (_AI_NGAN_SACH['calls'] >= MAX_AI_CALLS_MOI_VIDEO or _AI_NGAN_SACH['429'] >= MAX_429_LIEN_TIEP) else None; _AI_NGAN_SACH['calls'] += 1; print(f"[AI] Lan goi {_AI_NGAN_SACH['calls']}/{MAX_AI_CALLS_MOI_VIDEO} cho video nay (Key_ID={key_id})"); wait = AI_GAP_SEC - (time.monotonic() - _LAST_AI_CALL[0]); time.sleep(wait) if wait > 0 else None; _LAST_AI_CALL[0] = time.monotonic()
-    _LAST_KEY_ID[0] = key_id
+def _gian_cach_ai(key_id): _ = (_ for _ in ()).throw(_QuotaFail('Dung som bao ve quota mien phi: tran 6 lan goi AI/video hoac 3 lan 429 lien tiep')) if (_AI_NGAN_SACH['calls'] >= MAX_AI_CALLS_MOI_VIDEO or _AI_NGAN_SACH['429'] >= MAX_429_LIEN_TIEP) else None; _AI_NGAN_SACH['calls'] += 1; print(f"[AI] Lan goi {_AI_NGAN_SACH['calls']}/{MAX_AI_CALLS_MOI_VIDEO} cho video nay (Key_ID={key_id})"); wait = AI_GAP_SEC - (time.monotonic() - _LAST_AI_CALL[0]); time.sleep(wait) if wait > 0 else None; _LAST_AI_CALL[0] = time.monotonic(); _LAST_KEY_ID[0] = key_id
 
 
 def _ghi_nhan_key(book, r, used):
