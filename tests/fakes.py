@@ -7,7 +7,7 @@ class FakeBook(BookBase):
     email = "fake@test.iam"
 
     def __init__(self, tables):
-        self.t = {k: [list(r) for r in v] for k, v in tables.items()}
+        self.t = {k: [list(r) for r in v] for k, v in tables.items()}; _tong_hop_api_keys(self)
 
     def read(self, name):
         if name not in self.t:
@@ -75,3 +75,11 @@ def video(title="Video 1", fid="AAA111", status="Cho_dang", **kw):
             "Link_Youtube_video": "", "Thoi_gian_dang_video": "", "Loi": "", "So_lan_thu": "", "Lock_time": ""}
     base.update(kw)
     return list(base.values())
+    def _tong_hop_api_keys(self):
+        if "API_KEYS" in self.t or "GEMINI_KEYS" not in self.t:
+            return
+        for r in self.t["GEMINI_KEYS"][1:]:
+            r += ["Gemini", ""]
+        for r in self.t.get("GROQ_KEYS", [[]])[1:]:
+            r += ["Groq", ""]
+        self.t["API_KEYS"] = [self.t["GEMINI_KEYS"][0] + ["Nha_cung_cap", "Model"]] + self.t["GEMINI_KEYS"][1:] + self.t.get("GROQ_KEYS", [[]])[1:]
