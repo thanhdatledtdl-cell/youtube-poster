@@ -23,4 +23,5 @@ jobs:
       - name: cai thu vien cho test Sheets
         run: pip install -r requirements.txt
       - name: unit test lop Sheets (cache/batch/retry 429)
-        run: python -m unittest tests.test_sheet -v
+      
+        run: python -m unittest discover -s tests -v
