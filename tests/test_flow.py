@@ -186,6 +186,23 @@ def test_download_failure_costs_no_quota(tmp_path):
     assert r.calls["upload"] == 0
 
 
+def test_tam_dung_gioi_han_hom_nay_khong_dang_va_mo_lai_tay(tmp_path):
+    book = make_book([video()])
+    book.append("THEO_DOI", {"Thoi_gian": fmt_dt(NOW), "ID": "T_NGAN", "Kenh": "Kenh_T",
+                             "Loai": "Ngan", "Ket_qua": "Tam_dung_gioi_han_dang",
+                             "Loi": "Tạm dừng do giới hạn đăng trong ngày: uploadLimitExceeded"})
+    r = make_runner(book, tmp_path, force=True)
+    r.run()
+    assert r.results[-1]["status"] == "TẠM DỪNG DO GIỚI HẠN ĐĂNG TRONG NGÀY"
+    assert r.calls["upload"] == 0
+    assert book.row("Kenh_T_Ngan", 2)["Trang_thai_dang"] == "Cho_dang"
+    book.append("THEO_DOI", {"Thoi_gian": fmt_dt(NOW), "ID": "T_NGAN", "Kenh": "Kenh_T",
+                             "Loai": "Ngan", "Ket_qua": "Mo_lai_gioi_han_dang", "Loi": "mở lại tay"})
+    r2 = make_runner(book, tmp_path, force=True)
+    r2.run()
+    assert r2.calls["upload"] == 1
+
+
 def test_quota_error_releases_row_without_counting_attempt(tmp_path):
     book = make_book([video()])
     r = make_runner(book, tmp_path, force=True)
@@ -197,8 +214,10 @@ def test_quota_error_releases_row_without_counting_attempt(tmp_path):
     r.run()
     row = book.row("Kenh_T_Ngan", 2)
     assert row["Trang_thai_dang"] == "Cho_dang" and row["So_lan_thu"] in ("", 0, None)
-    assert row["Lock_time"] == "" and r.results[-1]["status"] == "HẾT QUOTA"
-    assert len(book.t["THEO_DOI"]) == 2          # không ghi nhật ký giả
+    assert row["Lock_time"] == "" and r.results[-1]["status"] == "TẠM DỪNG DO GIỚI HẠN ĐĂNG TRONG NGÀY"
+    assert len(book.t["THEO_DOI"]) == 3
+    d = dict(zip(book.t["THEO_DOI"][0], book.t["THEO_DOI"][-1]))
+    assert d["Ket_qua"] == "Tam_dung_gioi_han_dang"          # không ghi nhật ký giả
 
 
 def test_gemini_failure_marks_attempt(tmp_path):
