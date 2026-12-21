@@ -29,6 +29,63 @@ PRIVACY = ("public", "unlisted", "private")
 # Đặt 0 để tắt tính năng. Có thể ghi đè bằng khóa PREWRITE_SO_DONG trong tab HE_THONG.
 PREWRITE_MAC_DINH = 2
 
+# Giới hạn đăng trong ngày: gặp lỗi này thì dừng kênh đó hết hôm nay,
+# không chạy bù, tự chạy lại ngày hôm sau. Trạng thái ghi ở THEO_DOI
+# để watchdog/giao diện cùng nhận diện.
+GHD_KET_QUA_DUNG = "Tam_dung_gioi_han_dang"
+GHD_KET_QUA_MO_LAI = "Mo_lai_gioi_han_dang"
+GHD_MAU_LOI = ("uploadlimitexceeded", "dailyquotaexceeded", "quotaexceeded",
+               "dailylimit", "toomanyuploads", "uploadlimit",
+               "gioihandangtrongngay", "gioihandang",
+               "tamdungdogioihandang", "hetquotagioihanupload",
+               "exceededtheuploadlimit", "maximumupload")
+
+
+def _ghd_chuan_hoa(s):
+    import unicodedata
+    s = str(s or "").lower().replace("đ", "d")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def _ghd_la_loi_gioi_han(text):
+    gon = _ghd_chuan_hoa(text)
+    return bool(gon) and any(mau in gon for mau in GHD_MAU_LOI)
+
+
+def _ghd_khoa_kenh(kenh, pid):
+    k = _ghd_chuan_hoa(kenh)
+    return "kenh:" + k if k else "id:" + str(pid or "").strip()
+
+
+def _ghd_tam_dung_hom_nay(book, p, now):
+    """Trả (thời điểm, lý do) nếu kênh đang tạm dừng hôm nay, ngược lại None."""
+    try:
+        _, rows = book.read("THEO_DOI")
+    except Exception as e:  # noqa: BLE001
+        if is_sheets_429(e):
+            raise
+        return now, f"không đọc được THEO_DOI để kiểm tra giới hạn đăng: {e}"
+    khoa = _ghd_khoa_kenh(txt(p.get("Kenh")), txt(p.get("ID")))
+    dung = mo_lai = None
+    for r in rows:
+        if _ghd_khoa_kenh(txt(r.get("Kenh")), txt(r.get("ID"))) != khoa:
+            continue
+        t = to_dt(r.get("Thoi_gian"))
+        if t is None or t.date() != now.date():
+            continue
+        ket_qua = txt(r.get("Ket_qua"))
+        if ket_qua == GHD_KET_QUA_MO_LAI:
+            if mo_lai is None or t > mo_lai[0]:
+                mo_lai = (t, txt(r.get("Loi")))
+        elif ket_qua == GHD_KET_QUA_DUNG or _ghd_la_loi_gioi_han(ket_qua + " " + txt(r.get("Loi"))):
+            if dung is None or t > dung[0]:
+                dung = (t, txt(r.get("Loi")) or "YouTube báo giới hạn đăng trong ngày")
+    if dung and (mo_lai is None or mo_lai[0] < dung[0]):
+        return dung
+    return None
+
 
 class Runner:
     def __init__(self, book, creds=None, dry_run=False, force=False, only=None,
@@ -177,6 +234,9 @@ class Runner:
             _slot = schedule.due_slot(now, schedule.parse_slots(txt(p.get("Gio_dang"))), sysc["tol"])
             if _slot is None:
                 return self._note(pid, "CHƯA ĐẾN GIỜ", f"Gio_dang = '{txt(p.get('Gio_dang')) or '(mỗi giờ)'}'")
+        dung = _ghd_tam_dung_hom_nay(self.book, p, now)
+        if dung:
+            return self._note(pid, "TẠM DỪNG DO GIỚI HẠN ĐĂNG TRONG NGÀY", f"kênh {txt(p.get('Kenh')) or pid} gặp giới hạn lúc {fmt_dt(dung[0])}: {dung[1]}; không đăng, không chạy bù hôm nay, tự chạy lại 00:00 ngày mai")
         headers, rows = self.book.read(tab)
         miss = [c for c in VIDEO_COLS if c not in headers]
         if miss:
@@ -242,7 +302,7 @@ class Runner:
             elif code == "fail":
                 failed += 1
             elif code == "quota":
-                self._note(pid, "HẾT QUOTA", "YouTube từ chối vì hết quota/giới hạn upload, dừng đường ống này",
+                self._note(pid, "TẠM DỪNG DO GIỚI HẠN ĐĂNG TRONG NGÀY", "YouTube báo giới hạn đăng trong ngày; dừng kênh này hôm nay, không chạy bù, tự chạy lại 00:00 ngày mai",
                            posted, failed)
                 return
 
@@ -325,6 +385,7 @@ class Runner:
                 raise
             if isinstance(e, QuotaError):
                 self._release(tab, link)
+                self._log(p, api, src_title, False, "", f"Tạm dừng do giới hạn đăng trong ngày: {e}", 0, ket_qua=GHD_KET_QUA_DUNG)
                 return "quota"
             return self._fail(p, api, tab, link, src_title, final, stage, e)
         finally:
@@ -436,10 +497,10 @@ class Runner:
         print(f"::error::{txt(p.get('ID'))}: {msg}")
         return "fail"
 
-    def _log(self, p, api, title, ok, link, err, cost):
+    def _log(self, p, api, title, ok, link, err, cost, ket_qua=None):
         self.book.append("THEO_DOI", {
             "Thoi_gian": fmt_dt(self.now_fn()), "ID": txt(p.get("ID")), "Kenh": txt(p.get("Kenh")),
-            "Loai": txt(p.get("Loai")), "Tieu_de": title[:100], "Ket_qua": "Done" if ok else "Loi",
+            "Loai": txt(p.get("Loai")), "Tieu_de": title[:100], "Ket_qua": ket_qua or ("Done" if ok else "Loi"),
             "Link": link, "Loi": err[:500], "API_name": txt(api.get("API_name")),
             "Ngay_quota": quota_day(), "Quota_cost": cost,
             "Du_an": txt(api.get("Du_an")) or txt(api.get("API_name"))})
