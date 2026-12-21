@@ -57,6 +57,18 @@ def build_client(client_id, client_secret, refresh_token):
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
+def _la_gioi_han_dang(err) -> bool:
+    try:
+        text = err.content.decode("utf-8", "ignore")
+    except Exception:  # noqa: BLE001
+        text = ""
+    gon = "".join(c for c in (text + " " + str(err)).lower() if c.isalnum())
+    mau = ("uploadlimitexceeded", "dailyquotaexceeded", "quotaexceeded",
+           "dailylimit", "toomanyuploads", "uploadlimit",
+           "gioihandangtrongngay", "exceededtheuploadlimit")
+    return any(m in gon for m in mau)
+
+
 def _reasons(err) -> list:
     try:
         j = json.loads(err.content.decode("utf-8", "ignore"))
@@ -80,8 +92,8 @@ def upload(yt, path, title, description, tags, category_id, privacy) -> str:
         try:
             _, response = req.next_chunk()
         except HttpError as e:
-            if set(_reasons(e)) & QUOTA_REASONS:
-                raise QuotaError(f"YouTube báo hết quota/giới hạn upload: {','.join(_reasons(e))}")
+            if set(_reasons(e)) & QUOTA_REASONS or _la_gioi_han_dang(e):
+                raise QuotaError(f"YouTube báo giới hạn đăng trong ngày: {','.join(_reasons(e)) or e}")
             if e.resp.status in (500, 502, 503, 504) and tries < 5:
                 tries += 1
                 time.sleep(2 ** tries + random.random())
